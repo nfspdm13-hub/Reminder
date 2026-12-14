@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sachi Gomez’s Project Reminders</title>
+<style>
+  :root {
+    --bg: #e8eeef; --surface: #ffffff; --ink: #14262b; --muted: #5a6e73;
+    --line: #c5d1d4; --accent: #0f6b7a; --alarm: #f2b134;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0e1b1f; --surface: #162a30; --ink: #e6f0f2; --muted: #93aab0; --line: #2a434b; --accent: #4fc3d4; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 Georgia, "Times New Roman", serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 28px 18px 60px; }
+  h1 { font-size: 2rem; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin: 0 0 22px; }
+  form, .item, .banner { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  form { padding: 18px; display: grid; gap: 14px; }
+  label { display: grid; gap: 4px; font-size: .9rem; color: var(--muted); }
+  input { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; width: 100%; }
+  input:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  button { font: inherit; cursor: pointer; border-radius: 6px; padding: 10px 14px; border: 1px solid var(--accent); background: var(--accent); color: #fff; }
+  @media (prefers-color-scheme: dark) { button { color: #06181c; } }
+  button.ghost { background: transparent; color: var(--accent); }
+  .banner { padding: 12px 14px; margin-bottom: 16px; display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+  .banner p { margin: 0; font-size: .92rem; }
+  h2 { font-size: 1.1rem; margin: 28px 0 10px; }
+  .item { padding: 12px 14px; margin-bottom: 10px; display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+  .item.due { border-color: var(--alarm); box-shadow: 0 0 0 3px color-mix(in srgb, var(--alarm) 40%, transparent); }
+  .item.done { opacity: .55; }
+  .when { color: var(--muted); font-size: .88rem; }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .actions button { padding: 6px 10px; font-size: .85rem; }
+  .empty { color: var(--muted); }
+  @media (prefers-reduced-motion: no-preference) { .item.due { animation: pulse 1s ease-in-out infinite alternate; } }
+  @keyframes pulse { to { box-shadow: 0 0 0 7px color-mix(in srgb, var(--alarm) 15%, transparent); } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Sachi Gomez’s Project Reminders</h1>
+  <p class="sub">Set a date, a time and what it's for. Keep this tab open and it will sound an alarm.</p>
+
+  <div class="banner" id="enableBox">
+    <p>Turn on sound and notifications so alarms can reach you.</p>
+    <button id="enableBtn" type="button">Turn on alarms</button>
+  </div>
+
+  <form id="form">
+    <label>What is it for?
+      <input id="purpose" required maxlength="120" placeholder="Call the dentist">
+    </label>
+    <div class="row">
+      <label>Date <input id="date" type="date" required></label>
+      <label>Time <input id="time" type="time" required></label>
+    </div>
+    <button type="submit">Add reminder</button>
+  </form>
+
+  <h2>Upcoming</h2>
+  <div id="upcoming"></div>
+  <h2>Done</h2>
+  <div id="done"></div>
+</main>
+
+<script>
+(function () {
+  var KEY = "reminders.v1";
+  var items = [];
+  var audioCtx = null, alarmTimer = null, ringingId = null, titleTimer = null;
+  var baseTitle = document.title;
+
+  function load() {
+    try { items = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { items = []; }
+  }
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(items)); } catch (e) {}
+  }
+  function whenOf(r) { return new Date(r.date + "T" + r.time).getTime(); }
+  function fmt(r) {
+    return new Date(whenOf(r)).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  }
+  function esc(s) { var d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+
+  /* ---------- Alarm sound (Web Audio, no files needed) ---------- */
+  function beep() {
+    if (!audioCtx) return;
+    [0, 0.25, 0.5].forEach(function (offset) {
+      var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = "square"; o.frequency.value = 880;
+      g.gain.setValueAtTime(0.0001, audioCtx.currentTime + offset);
+      g.gain.exponentialRampToValueAtTime(0.25, audioCtx.currentTime + offset + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + offset + 0.18);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(audioCtx.currentTime + offset); o.stop(audioCtx.currentTime + offset + 0.2);
+    });
+    if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
+  }
+  function startAlarm(r) {
+    ringingId = r.id;
+    beep();
+    clearInterval(alarmTimer);
+    alarmTimer = setInterval(beep, 1500);
+    var on = false;
+    clearInterval(titleTimer);
+    titleTimer = setInterval(function () { document.title = (on = !on) ? "⏰ " + r.purpose : baseTitle; }, 800);
+    if ("Notification" in window && Notification.permission === "granted") {
+      try { new Notification("Reminder", { body: r.purpose, requireInteraction: true }); } catch (e) {}
+    }
+  }
+  function stopAlarm() {
+    ringingId = null;
+    clearInterval(alarmTimer); clearInterval(titleTimer);
+    document.title = baseTitle;
+  }
+
+  /* ---------- Rendering ---------- */
+  function render() {
+    var up = document.getElementById("upcoming"), dn = document.getElementById("done");
+    var upcoming = items.filter(function (r) { return !r.done; }).sort(function (a, b) { return whenOf(a) - whenOf(b); });
+    var done = items.filter(function (r) { return r.done; }).sort(function (a, b) { return whenOf(b) - whenOf(a); });
+    up.innerHTML = upcoming.length ? upcoming.map(function (r) { return row(r); }).join("") : '<p class="empty">No reminders yet. Add one above.</p>';
+    dn.innerHTML = done.length ? done.map(function (r) { return row(r); }).join("") : '<p class="empty">Nothing finished yet.</p>';
+  }
+  function row(r) {
+    var ringing = r.id === ringingId;
+    var buttons = (ringing ? '<button data-act="stop" data-id="' + r.id + '">Stop alarm</button><button class="ghost" data-act="snooze" data-id="' + r.id + '">Snooze 5 min</button>' : '') +
+      (r.done ? '' : '<button class="ghost" data-act="ics" data-id="' + r.id + '">Add to calendar</button>') +
+      '<button class="ghost" data-act="del" data-id="' + r.id + '">Delete</button>';
+    return '<div class="item' + (ringing ? " due" : "") + (r.done ? " done" : "") + '">' +
+      '<div><strong>' + esc(r.purpose) + '</strong><div class="when">' + fmt(r) + '</div></div>' +
+      '<div class="actions">' + buttons + '</div></div>';
+  }
+
+  /* ---------- Calendar file (reliable phone alarms even when this tab is closed) ---------- */
+  function pad(n) { return String(n).padStart(2, "0"); }
+  function icsStamp(ms) {
+    var d = new Date(ms);
+    return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + "T" + pad(d.getHours()) + pad(d.getMinutes()) + "00";
+  }
+  function downloadIcs(r) {
+    var start = whenOf(r), end = start + 15 * 60000;
+    var text = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Reminders//EN", "BEGIN:VEVENT",
+      "UID:" + r.id + "@reminders", "DTSTAMP:" + icsStamp(Date.now()),
+      "DTSTART:" + icsStamp(start), "DTEND:" + icsStamp(end),
+      "SUMMARY:" + r.purpose.replace(/[\n,;]/g, " "),
+      "BEGIN:VALARM", "TRIGGER:PT0S", "ACTION:DISPLAY", "DESCRIPTION:" + r.purpose.replace(/[\n,;]/g, " "), "END:VALARM",
+      "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: "text/calendar" }));
+    a.download = "reminder.ics";
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+
+  /* ---------- Events ---------- */
+  document.getElementById("form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var purpose = document.getElementById("purpose").value.trim();
+    var date = document.getElementById("date").value, time = document.getElementById("time").value;
+    if (!purpose || !date || !time) return;
+    items.push({ id: String(Date.now()), purpose: purpose, date: date, time: time, done: false });
+    save(); render();
+    document.getElementById("purpose").value = "";
+  });
+
+  document.getElementById("enableBtn").addEventListener("click", function () {
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === "suspended") audioCtx.resume();
+      beep();
+    } catch (e) {}
+    if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
+    document.getElementById("enableBox").innerHTML = "<p>Alarms are on. Keep this tab open.</p>";
+  });
+
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest("button[data-act]");
+    if (!b) return;
+    var id = b.getAttribute("data-id"), act = b.getAttribute("data-act");
+    var r = items.filter(function (x) { return x.id === id; })[0];
+    if (!r) return;
+    if (act === "stop") { stopAlarm(); }
+    if (act === "snooze") {
+      stopAlarm();
+      var t = new Date(Date.now() + 5 * 60000);
+      r.done = false; r.date = t.getFullYear() + "-" + pad(t.getMonth() + 1) + "-" + pad(t.getDate());
+      r.time = pad(t.getHours()) + ":" + pad(t.getMinutes());
+    }
+    if (act === "del") { if (r.id === ringingId) stopAlarm(); items = items.filter(function (x) { return x.id !== id; }); }
+    if (act === "ics") { downloadIcs(r); return; }
+    save(); render();
+  });
+
+  /* Check for due reminders every second */
+  setInterval(function () {
+    var now = Date.now(), changed = false;
+    items.forEach(function (r) {
+      if (!r.done && whenOf(r) <= now && ringingId === null) {
+        r.done = true; changed = true; startAlarm(r);
+      }
+    });
+    if (changed) { save(); render(); }
+  }, 1000);
+
+  load(); render();
+  if ("Notification" in window && Notification.permission === "granted") {
+    document.getElementById("enableBox").innerHTML = "<p>Notifications are on. Press the button once per visit to enable sound.</p><button id='enableBtn2' type='button'>Enable sound</button>";
+    document.getElementById("enableBtn2").addEventListener("click", function () {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      audioCtx.resume(); beep();
+      document.getElementById("enableBox").innerHTML = "<p>Alarms are on. Keep this tab open.</p>";
+    });
+  }
+})();
+</script>
+</body>
+</html>
